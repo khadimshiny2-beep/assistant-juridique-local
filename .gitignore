@@ -4,4 +4,7 @@ __pycache__/
 .env
 .streamlit/secrets.toml
 textes/
+index/
+modeles/
 index_complet.csv
+resultats_tests.csv
