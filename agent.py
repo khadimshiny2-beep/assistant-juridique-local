@@ -15,7 +15,7 @@ from typing import List, Optional
 
 from rag import Hit
 
-DEFAULT_BASE_URL = "https://3mworg2ulu8jq-8000.proxy.runpod.net/v1"
+DEFAULT_BASE_URL = "https://3rnworg2ulu8jq-8000.proxy.runpod.net/v1"
 
 
 @dataclass
@@ -126,7 +126,7 @@ def _chat_completion(config: LLMConfig, messages: List[dict]) -> tuple[str, str]
             "model": model,
             "messages": messages,
             "temperature": 0.2,
-            "max_tokens": 700,
+            "max_tokens": 2500,  # le modèle « réfléchit » avant de répondre : 700 peut donner une réponse vide
         },
         timeout=config.timeout,
     )

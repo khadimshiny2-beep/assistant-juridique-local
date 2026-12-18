@@ -5,3 +5,9 @@ __pycache__/
 .streamlit/secrets.toml
 textes/
 index_complet.csv
+
+# Moteur mContriever : fichiers générés / téléchargés, et secrets
+index/
+modeles/
+*.env
+!.env.example

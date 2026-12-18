@@ -1,0 +1,9 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+transformers
+faiss-cpu
+pymupdf==1.24.14   # 2.x : DLL bloquée par le contrôle d'applications Windows sur ce PC
+openai
+python-dotenv
+numpy
+streamlit
