@@ -78,7 +78,7 @@ python recolter_textes.py selection
 L'agent appelle une API compatible OpenAI (`GET /v1/models`, `POST /v1/chat/completions`) :
 
 ```
-BASE_URL=https://3mworg2ulu8jq-8000.proxy.runpod.net/v1
+BASE_URL=https://3rnworg2ulu8jq-8000.proxy.runpod.net/v1
 API_KEY=la_clé_affichée_à_l_écran
 ```
 
@@ -87,7 +87,7 @@ Trois façons de fournir la clé (ne jamais la committer) :
 1. **Interface** (recommandé) : la coller dans le champ `API_KEY` de la barre latérale (champ masqué, conservé seulement dans la session).
 2. **Variables d'environnement** :
    ```bash
-   BASE_URL=https://3mworg2ulu8jq-8000.proxy.runpod.net/v1 API_KEY=ta_cle streamlit run app.py
+   BASE_URL=https://3rnworg2ulu8jq-8000.proxy.runpod.net/v1 API_KEY=ta_cle streamlit run app.py
    ```
 3. **Secrets Streamlit** : copier `.streamlit/secrets.toml.example` vers `.streamlit/secrets.toml` (ignoré par git) et y coller la clé.
 
@@ -151,3 +151,44 @@ On peut se partager le travail par périodes : `--debut 1960 --fin 1990`, `--deb
 - Le Code pénal n'existe pas en version consolidée sur vie-publique.sn : on a la loi 2016-29 qui le modifie ; le texte de base (loi 65-60) et ses autres modifications arrivent par les archives par année.
 - Le site du Conseil constitutionnel (conseilconstitutionnel.sn) bloque les robots ; ses décisions sont reprises sur vie-publique.sn.
 - Les autres actes uniformes OHADA se téléchargent sur https://www.ohada.org/actes-uniformes/ (onglet Téléchargement de chaque acte).
+
+---
+
+## Moteur mContriever branché sur l'interface (`app_moteur.py`)
+
+Version qui suit le cahier des charges : extraction PyMuPDF, **découpage par article** (Article premier, Article 2, Art. 3…),
+métadonnées titre / date / article, embeddings **mContriever** (`facebook/mcontriever-msmarco`, mean pooling, vecteurs normalisés),
+index FAISS + métadonnées JSON, **refus** si le meilleur score est sous le seuil (0,60), réponses citant titre, article, date et extrait.
+Mention affichée : « Cet outil informe et ne remplace pas un juriste ».
+
+| Fichier | Rôle |
+|---|---|
+| `moteur_rag.py` | extraction, découpage, index, recherche, génération (CLI : `index`, `ask`, `check`) |
+| `app_moteur.py` | l'interface Streamlit de l'équipe, branchée sur `moteur_rag.repondre()` |
+| `tests_seuil.py` | calibrage du seuil (questions couvertes / hors corpus) |
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-moteur.txt
+copy .env.example .env        # puis y coller la clé API (jamais dans le code ; .env est ignoré par git)
+```
+
+Textes (le nom du fichier donne le titre et la date) :
+```powershell
+mkdir textes
+$B = "https://www.vie-publique.sn/docs"
+curl.exe -L -o "textes/Code_de_la_famille_(loi_72-61)_du_12_juin_1972.pdf" "$B/7f39d071-c466-43bd-89f1-5eea50285d23/code-famille-senegal.pdf"
+curl.exe -L -o "textes/Constitution_du_Sénégal_(loi_2001-03)_du_22_janvier_2001.pdf" "$B/33b34854-5e42-4e96-aeae-fdcb045af452/constitution-senegal.pdf"
+curl.exe -L -o "textes/Loi_2008-12_sur_la_protection_des_données_à_caractère_personnel_du_25_janvier_2008.pdf" "$B/b1d86a17-d452-4546-a8a4-3fff87c1b05a/loi-protection-donnees-a-caractere-personnel.pdf"
+```
+
+```powershell
+.\.venv\Scripts\python.exe moteur_rag.py check     # serveur, modèle via /models, génération, test de la clé
+.\.venv\Scripts\python.exe moteur_rag.py index     # ~1 100 articles ; ~25 min sur un CPU 2 cœurs
+.\.venv\Scripts\python.exe moteur_rag.py ask "Quel est l'âge minimum pour se marier ?"
+.\.venv\Scripts\python.exe -m streamlit run app_moteur.py
+```
+
+Résultats mesurés : la question sur l'âge du mariage renvoie le Code de la famille, art. 111 (12 juin 1972) avec l'extrait exact.
+Scores : questions couvertes 0,64–0,71, hors corpus 0,43–0,55 (9 questions seulement : à compléter).
+Sans serveur (pare-feu du Wi-Fi META, pod arrêté), l'outil affiche les articles trouvés avec leurs extraits, sans synthèse.

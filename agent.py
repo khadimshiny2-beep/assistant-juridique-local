@@ -14,6 +14,9 @@ import urllib.request
 from dataclasses import dataclass
 from typing import List, Optional
 
+from rag import Hit
+
+DEFAULT_BASE_URL = "https://3rnworg2ulu8jq-8000.proxy.runpod.net/v1"
 DEFAULT_BASE_URL = "https://3mworg2ulu8jq-8000.proxy.runpod.net/v1"
 _CERTIFICATS_SYSTEME = ("/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem")
 
@@ -114,6 +117,8 @@ def chat_completion(
         payload={
             "model": model,
             "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": 2500,  # le modèle « réfléchit » avant de répondre : 700 peut donner une réponse vide
             "temperature": temperature,
             "max_tokens": max_tokens,
         },

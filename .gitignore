@@ -7,4 +7,10 @@ textes/
 index/
 modeles/
 index_complet.csv
+
+# Moteur mContriever : fichiers générés / téléchargés, et secrets
+index/
+modeles/
+*.env
+!.env.example
 resultats_tests.csv
