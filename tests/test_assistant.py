@@ -10,18 +10,33 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from agent import LLMConfig, generate_answer  # noqa: E402
-from ingest import DocumentChunk, extract_chunks  # noqa: E402
-from rag import Hit, RagIndex  # noqa: E402
+import rag  # noqa: E402
+from agent import LLMConfig, chat_completion, list_models  # noqa: E402
+from ingest import extract_chunks, extract_text  # noqa: E402
+
+ENV_NEUTRE = {
+    "API_KEY": "",
+    "OPENAI_API_KEY": "",
+    "MODEL": "",
+    "JURIDIQUE_LLM_MODEL": "",
+    "BASE_URL": "",
+    "SEUIL": "",
+    "SEUIL_LEXICAL": "",
+    "JURIDIQUE_EMBEDDING": "lexical",
+}
 
 
 def make_pdf(text: str) -> bytes:
-    """Construit un PDF 1 page minimal contenant `text`."""
-    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("latin-1")
+    """Construit un PDF 1 page minimal contenant `text` (une ligne par `\\n`, latin-1)."""
+    lignes = text.split("\n")
+    stream = "\n".join(
+        f"BT /F1 12 Tf 72 {720 - 16 * i} Td ({ligne}) Tj ET" for i, ligne in enumerate(lignes)
+    ).encode("latin-1")
     objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -44,6 +59,14 @@ def make_pdf(text: str) -> bytes:
         f"startxref\n{xref}\n%%EOF\n"
     ).encode()
     return bytes(out)
+
+
+PDF_FAMILLE = make_pdf(
+    "Article 111 Sexe et age Le mariage ne peut etre contracte qu'entre un homme age de plus "
+    "de 18 ans et une femme agee de plus de 16 ans sauf dispense d'age.\n"
+    "Article 147 Declaration tardive du mariage Dans les six mois de la conclusion du mariage, "
+    "les epoux doivent se presenter devant l'officier de l'etat civil."
+)
 
 
 class _MockLLMHandler(BaseHTTPRequestHandler):
@@ -73,7 +96,12 @@ class _MockLLMHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length) or b"{}")
         type(self).calls.append(
-            {"path": self.path, "auth": self.headers.get("Authorization"), "body": body}
+            {
+                "path": self.path,
+                "auth": self.headers.get("Authorization"),
+                "user_agent": self.headers.get("User-Agent"),
+                "body": body,
+            }
         )
         if self.path == "/v1/chat/completions":
             self._json({"choices": [{"message": {"content": "Réponse rédigée par le modèle Meta."}}]})
@@ -81,12 +109,35 @@ class _MockLLMHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
 
+class _MockLLMServer(unittest.TestCase):
+    """Base : un faux serveur OpenAI local par classe de test."""
+
+    @classmethod
+    def setUpClass(cls):
+        _MockLLMHandler.calls.clear()
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockLLMHandler)
+        cls.base_url = f"http://127.0.0.1:{cls.server.server_address[1]}/v1"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+
+def _preparer_dossier(tmp: Path) -> None:
+    (tmp / "textes").mkdir()
+    (tmp / "textes" / "code_famille_2001.pdf").write_bytes(PDF_FAMILLE)
+
+
 class IngestTest(unittest.TestCase):
-    def test_extract_chunks_source_and_page(self):
+    def test_extract_text_and_chunks_source_and_page(self):
         with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as fh:
             fh.write(make_pdf("Le conge de maternite est de quatorze semaines."))
             path = fh.name
         try:
+            self.assertIn("quatorze semaines", extract_text(path))
             chunks = extract_chunks(path, source="code_travail.pdf")
         finally:
             os.unlink(path)
@@ -97,97 +148,151 @@ class IngestTest(unittest.TestCase):
 
 
 class RagTest(unittest.TestCase):
-    def test_search_returns_relevant_chunk_and_handles_empty(self):
-        index = RagIndex()
-        self.assertEqual(index.search("maternite"), [])
-        index.add([
-            DocumentChunk("code_travail.pdf", 1, "Le conge de maternite est de quatorze semaines."),
-            DocumentChunk("constitution.pdf", 3, "Le president de la republique est elu pour cinq ans."),
-        ])
-        hits = index.search("duree du conge de maternite", k=2)
-        self.assertTrue(hits)
-        self.assertEqual(hits[0].chunk.source, "code_travail.pdf")
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        _preparer_dossier(self.tmp)
+        self._env = mock.patch.dict(os.environ, ENV_NEUTRE)
+        self._env.start()
+        rag.configurer_racine(self.tmp)
+
+    def tearDown(self):
+        self._env.stop()
+        rag.configurer_racine(ROOT)
+        self._tmp.cleanup()
+
+    def test_index_recherche_article_et_refus(self):
+        self.assertIsNone(rag.infos_index())
+        corpus = rag.construire_index(verbeux=False)
+        self.assertEqual(rag.infos_index(), (len(corpus), 1))
+        self.assertTrue(rag.FICHIER_INDEX.exists() and rag.FICHIER_META.exists())
+
+        extraits = rag.rechercher("Quel est l'age minimum pour le mariage ?")
+        self.assertTrue(extraits)
+        self.assertEqual(extraits[0]["article"], "Article 111")
+        self.assertEqual(extraits[0]["titre"], "code famille 2001")
+        self.assertEqual(extraits[0]["date"], "2001")
+
+        exact = rag.rechercher("Que dit l'article 147 du Code de la famille ?")
+        self.assertEqual([e["article"] for e in exact], ["Article 147"])
+        self.assertEqual(rag.rechercher("Que dit l'article 999 du Code de la famille ?"), [])
+
+        refus = rag.repondre("Quel est le prix du riz au Senegal ?")
+        self.assertEqual(refus.statut, "refus")
+        self.assertIn("Je ne trouve pas", refus.texte)
+        self.assertEqual(refus.extraits, [])
+
+        sans_cle = rag.repondre("Quel est l'age minimum pour le mariage ?")
+        self.assertEqual(sans_cle.statut, "extraits_seuls")
+        self.assertIsNone(sans_cle.erreur)
+        self.assertEqual(sans_cle.extraits[0]["article"], "Article 111")
+        self.assertIn("Aucun modèle", sans_cle.texte)
+
+        rag.supprimer_index()
+        self.assertIsNone(rag.infos_index())
 
 
-class AgentTest(unittest.TestCase):
-    def test_extractive_answer_without_llm(self):
-        for key in ("API_KEY", "OPENAI_API_KEY", "MODEL", "JURIDIQUE_LLM_MODEL"):
-            os.environ.pop(key, None)
-        chunk = DocumentChunk("code_travail.pdf", 7, "Le conge de maternite est de quatorze semaines.")
-        answer = generate_answer("conge maternite", [Hit(chunk, 0.9)])
-        self.assertEqual(answer.sources[0].chunk.source, "code_travail.pdf")
-        self.assertIn("quatorze semaines", answer.text)
-        self.assertIn("extractive", answer.text.lower())
-        self.assertIsNone(answer.error)
-        self.assertIn("aucun extrait", generate_answer("x", []).text.lower())
+class SSLTest(unittest.TestCase):
+    def test_contexte_tls_charge_un_bundle_ca(self):
+        from agent import _ssl_context
+
+        with mock.patch.dict(os.environ, {"SSL_CERT_FILE": ""}):
+            ctx = _ssl_context()
+        self.assertGreater(ctx.cert_store_stats()["x509_ca"], 0)
 
 
-class LLMTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockLLMHandler)
-        cls.base_url = f"http://127.0.0.1:{cls.server.server_address[1]}/v1"
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
+class LLMTest(_MockLLMServer):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        _preparer_dossier(self.tmp)
+        self._env = mock.patch.dict(os.environ, ENV_NEUTRE)
+        self._env.start()
+        rag.configurer_racine(self.tmp)
+        rag.construire_index(verbeux=False)
+        _MockLLMHandler.calls.clear()
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
+    def tearDown(self):
+        self._env.stop()
+        rag.configurer_racine(ROOT)
+        self._tmp.cleanup()
 
     def test_chat_completion_openai_compatible(self):
-        chunk = DocumentChunk("code_travail.pdf", 7, "Le conge de maternite est de quatorze semaines.")
-        answer = generate_answer(
-            "conge maternite",
-            [Hit(chunk, 0.9)],
-            llm=LLMConfig(base_url=self.base_url, api_key="test-key"),
+        config = LLMConfig(base_url=self.base_url, api_key="test-key")
+        self.assertEqual(list_models(config), [_MockLLMHandler.model_id])
+        texte, modele = chat_completion(
+            config,
+            [{"role": "system", "content": "sys"}, {"role": "user", "content": "q"}],
+            temperature=0.0,
         )
-        self.assertEqual(answer.text, "Réponse rédigée par le modèle Meta.")
-        self.assertEqual(answer.model, _MockLLMHandler.model_id)
-        self.assertIsNone(answer.error)
-        self.assertEqual(answer.sources[0].chunk.source, "code_travail.pdf")
+        self.assertEqual(texte, "Réponse rédigée par le modèle Meta.")
+        self.assertEqual(modele, _MockLLMHandler.model_id)
         call = _MockLLMHandler.calls[-1]
         self.assertEqual(call["path"], "/v1/chat/completions")
         self.assertEqual(call["auth"], "Bearer test-key")
+        self.assertEqual(call["user_agent"], "assistant-juridique-local/1.0")
         self.assertEqual(call["body"]["model"], _MockLLMHandler.model_id)
+        self.assertEqual(call["body"]["temperature"], 0.0)
         self.assertEqual([m["role"] for m in call["body"]["messages"]], ["system", "user"])
 
-    def test_llm_error_falls_back_to_extractive(self):
-        chunk = DocumentChunk("code_travail.pdf", 7, "Le conge de maternite est de quatorze semaines.")
-        answer = generate_answer(
-            "conge maternite",
-            [Hit(chunk, 0.9)],
-            llm=LLMConfig(base_url=self.base_url + "/mauvais", api_key="test-key", timeout=5),
-        )
-        self.assertIsNotNone(answer.error)
-        self.assertIn("HTTP 404", answer.error)
-        self.assertIn("extractive", answer.text.lower())
-        self.assertIn("quatorze semaines", answer.text)
+    def test_repondre_avec_modele_meta(self):
+        config = LLMConfig(base_url=self.base_url, api_key="test-key")
+        reponse = rag.repondre("Quel est l'age minimum pour le mariage ?", llm=config)
+        self.assertEqual(reponse.statut, "ok")
+        self.assertEqual(reponse.texte, "Réponse rédigée par le modèle Meta.")
+        self.assertEqual(reponse.modele, _MockLLMHandler.model_id)
+        self.assertIsNone(reponse.erreur)
+        self.assertEqual(reponse.extraits[0]["article"], "Article 111")
+        call = _MockLLMHandler.calls[-1]
+        self.assertEqual(call["body"]["messages"][0]["role"], "system")
+        self.assertIn("Article 111", call["body"]["messages"][1]["content"])
+        self.assertIn("age minimum", call["body"]["messages"][1]["content"])
+
+    def test_erreur_modele_bascule_en_extraits_seuls(self):
+        config = LLMConfig(base_url=self.base_url + "/mauvais", api_key="test-key", timeout=5)
+        reponse = rag.repondre("Quel est l'age minimum pour le mariage ?", llm=config)
+        self.assertEqual(reponse.statut, "extraits_seuls")
+        self.assertIsNotNone(reponse.erreur)
+        self.assertIn("HTTP 404", reponse.erreur)
+        self.assertEqual(reponse.extraits[0]["article"], "Article 111")
+        self.assertIn("Serveur de génération indisponible", reponse.texte)
 
 
-class StreamlitAppTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockLLMHandler)
-        cls.base_url = f"http://127.0.0.1:{cls.server.server_address[1]}/v1"
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
+class UploadTest(unittest.TestCase):
+    def test_sauvegarde_pdf_dans_textes_sans_traversee(self):
+        import app as app_module
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
+        class FauxUpload:
+            def __init__(self, name, data):
+                self.name = name
+                self._data = data
 
-    def test_interface_index_and_answer_with_meta_llm(self):
+            def getvalue(self):
+                return self._data
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            app_module, "TEXTES_DIR", Path(tmp) / "textes"
+        ):
+            fichiers = [FauxUpload("loi.pdf", b"%PDF-1.4"), FauxUpload("../evil.pdf", b"%PDF-1.5")]
+            self.assertEqual(app_module._sauvegarder_pdfs(fichiers), (2, 0))
+            self.assertTrue((Path(tmp) / "textes" / "loi.pdf").exists())
+            self.assertTrue((Path(tmp) / "textes" / "evil.pdf").exists())
+            self.assertFalse((Path(tmp) / "evil.pdf").exists())
+            self.assertEqual(
+                app_module._sauvegarder_pdfs([FauxUpload("loi.pdf", b"%PDF-1.4")]), (0, 1)
+            )
+
+
+class StreamlitAppTest(_MockLLMServer):
+    def test_interface_indexe_repond_et_montre_les_documents_groupe1(self):
         from streamlit.testing.v1 import AppTest
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with mock.patch.dict(os.environ, ENV_NEUTRE), tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            (tmp_path / "textes").mkdir()
-            (tmp_path / "textes" / "code_travail.pdf").write_bytes(
-                make_pdf("Le conge de maternite est de quatorze semaines.")
-            )
+            _preparer_dossier(tmp_path)
             shutil.copytree(ROOT / "assets", tmp_path / "assets")
+            shutil.copy(ROOT / "assistant_juridique_groupe1.ipynb", tmp_path)
+            shutil.copy(ROOT / "SunuDroit_presentation.pptx", tmp_path)
             shutil.copy(ROOT / "app.py", tmp_path / "app.py")
 
             at = AppTest.from_file(str(tmp_path / "app.py"), default_timeout=60).run()
@@ -195,23 +300,39 @@ class StreamlitAppTest(unittest.TestCase):
             self.assertTrue(any("Assistant juridique" in m.value for m in at.markdown))
             self.assertTrue(any("Aucun document indexé" in w.value for w in at.warning))
 
+            # Notebook et présentation intégrés dans les onglets + téléchargements
+            self.assertEqual(len(at.get("download_button")), 2)
+            cartes = [m.value for m in at.markdown if m.value.startswith('<div class="slide-card">')]
+            self.assertEqual(len(cartes), 10)
+            self.assertTrue(any("Diapositive 10 / 10" in v for v in cartes))
+            self.assertTrue(any("Corpus — Daouda KA" in m.value or "Daouda KA" in m.value for m in at.markdown))
+
             index_btn = next(b for b in at.button if b.label == "Indexer le dossier textes/")
             index_btn.click().run()
             self.assertFalse(at.exception)
             self.assertTrue(any("Index prêt" in s.value for s in at.success))
+            self.assertTrue((tmp_path / "index" / "articles.faiss").exists())
 
             api_key_input = next(t for t in at.text_input if t.label == "API_KEY")
             api_key_input.set_value("test-key").run()
             base_url_input = next(t for t in at.text_input if t.label == "BASE_URL")
             base_url_input.set_value(self.base_url).run()
 
-            at.text_area[0].set_value("congé de maternité")
+            at.text_area[0].set_value("Quel est l'âge minimum pour le mariage ?")
             answer_btn = next(b for b in at.button if b.label == "Répondre")
             self.assertFalse(answer_btn.disabled)
             answer_btn.click().run()
             self.assertFalse(at.exception)
             self.assertTrue(any("Réponse rédigée par le modèle Meta." in m.value for m in at.markdown))
             self.assertTrue(any("Généré par meta-llama/Llama-3.1-8B-Instruct" in m.value for m in at.markdown))
+            self.assertTrue(any("Article 111" in c.value for c in at.caption))
+            self.assertEqual(len(_MockLLMHandler.calls), 1)
+
+            at.text_area[0].set_value("Que dit l'article 999 du Code de la famille ?")
+            next(b for b in at.button if b.label == "Répondre").click().run()
+            self.assertFalse(at.exception)
+            self.assertTrue(any("Je ne trouve pas" in i.value for i in at.info))
+            self.assertEqual(len(_MockLLMHandler.calls), 1)  # refus sans appel au modèle
 
 
 if __name__ == "__main__":

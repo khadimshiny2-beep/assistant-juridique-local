@@ -13,23 +13,11 @@ class DocumentChunk:
     text: str     # extrait de texte
 
 
-def extract_chunks(
-    pdf_path: str,
-    chunk_size: int = 800,
-    overlap: int = 100,
-    source: str | None = None,
-) -> List[DocumentChunk]:
-    """Lit un PDF et retourne des morceaux de texte avec leur source/page.
-
-    Tente pypdfium2 (preconise par le projet), puis pypdf, puis pdfplumber.
-    `source` permet de forcer le nom affiche (ex. nom du fichier uploade).
-    """
-    import os
-
-    name = source or os.path.basename(pdf_path)
+def _read_pages(pdf_path: str) -> List[str]:
+    """Texte page par page. Tente pypdfium2, puis pypdf, puis pdfplumber."""
     pages_text: List[str] = []
-
     last_error: Exception | None = None
+
     for loader_name in ("pypdfium2", "pypdf", "pdfplumber"):
         try:
             if loader_name == "pypdfium2":
@@ -60,9 +48,32 @@ def extract_chunks(
 
     if not any(t.strip() for t in pages_text):
         raise RuntimeError(
-            f"Impossible de lire le PDF '{name}'. "
+            f"Impossible de lire le PDF '{pdf_path}'. "
             f"Installez une dependance (pypdfium2/pypdf/pdfplumber). Derniere erreur: {last_error}"
         )
+    return pages_text
+
+
+def extract_text(pdf_path: str) -> str:
+    """Texte complet d'un PDF (pages jointes par un saut de ligne)."""
+    return "\n".join(_read_pages(pdf_path))
+
+
+def extract_chunks(
+    pdf_path: str,
+    chunk_size: int = 800,
+    overlap: int = 100,
+    source: str | None = None,
+) -> List[DocumentChunk]:
+    """Lit un PDF et retourne des morceaux de texte avec leur source/page.
+
+    Tente pypdfium2 (preconise par le projet), puis pypdf, puis pdfplumber.
+    `source` permet de forcer le nom affiche (ex. nom du fichier uploade).
+    """
+    import os
+
+    name = source or os.path.basename(pdf_path)
+    pages_text = _read_pages(pdf_path)
 
     chunks: List[DocumentChunk] = []
     for page_no, text in enumerate(pages_text, start=1):

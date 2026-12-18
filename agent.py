@@ -1,13 +1,14 @@
-"""Agent : raisonne et redige la reponse a partir des extraits recuperes (cas d'usage #1).
+"""Client minimal pour une API compatible OpenAI (vLLM / RunPod).
 
-Si un modele Meta (Llama servi par vLLM) est configure via une API compatible
-OpenAI (BASE_URL + API_KEY), l'agent l'utilise pour rediger la reponse.
-Sinon, il restitue le meilleur extrait avec sa source (mode extractif).
+Aucune dependance externe : urllib de la bibliotheque standard. Sert a lister
+les modeles (GET /models) et rediger une reponse (POST /chat/completions) avec
+un modele Meta (Llama). La cle vient de l'environnement ou de l'interface.
 """
 from __future__ import annotations
 
 import json
 import os
+import ssl
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -16,6 +17,24 @@ from typing import List, Optional
 from rag import Hit
 
 DEFAULT_BASE_URL = "https://3rnworg2ulu8jq-8000.proxy.runpod.net/v1"
+DEFAULT_BASE_URL = "https://3mworg2ulu8jq-8000.proxy.runpod.net/v1"
+_CERTIFICATS_SYSTEME = ("/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem")
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """Contexte TLS avec un bundle CA valide (le Python miniconda du venv n'en a pas)."""
+    env = os.environ.get("SSL_CERT_FILE")
+    if env and os.path.isfile(env):
+        return ssl.create_default_context(cafile=env)
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        pass
+    for bundle in _CERTIFICATS_SYSTEME:
+        if os.path.isfile(bundle):
+            return ssl.create_default_context(cafile=bundle)
+    return ssl.create_default_context()
 
 
 @dataclass
@@ -38,40 +57,6 @@ class LLMConfig:
         return bool(self.base_url.strip() and self.api_key.strip())
 
 
-@dataclass
-class Answer:
-    text: str
-    sources: List[Hit]
-    model: Optional[str] = None
-    error: Optional[str] = None
-
-
-SYSTEM_PROMPT = """Tu es un assistant juridique local specialise dans les textes officiels senegalais.
-Tu reponds en francais, de maniere precise et concise, en te basant UNIQUEMENT sur les extraits
-fournis ci-dessous. Tu dois citer tes sources (fichier et page) a chaque affirmation importante.
-Si les extraits ne permettent pas de repondre, dis-le clairement sans inventer.
-"""
-
-
-def build_prompt(question: str, hits: List[Hit]) -> str:
-    if not hits:
-        contexte = "Aucun extrait pertinent n'a ete trouve dans les textes indexés."
-    else:
-        parties = []
-        for h in hits:
-            c = h.chunk
-            parties.append(
-                f"[Source: {c.source} - page {c.page}]\n{c.text}"
-            )
-        contexte = "\n\n---\n\n".join(parties)
-
-    return (
-        f"EXTRAITS DE TEXTES OFFICIELS SENEGALAIS :\n{contexte}\n\n"
-        f"QUESTION : {question}\n\n"
-        f"REPONSE (avec citations de sources) :"
-    )
-
-
 def _http_json(method: str, url: str, api_key: str, payload: Optional[dict] = None,
                timeout: float = 120.0):
     """Appel HTTP JSON vers une API compatible OpenAI, avec erreurs lisibles."""
@@ -84,10 +69,12 @@ def _http_json(method: str, url: str, api_key: str, payload: Optional[dict] = No
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            # Cloudflare (proxy RunPod) bloque l'User-Agent par défaut « Python-urllib ».
+            "User-Agent": "assistant-juridique-local/1.0",
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:300].strip()
@@ -112,7 +99,12 @@ def list_models(config: LLMConfig) -> List[str]:
     return [str(item.get("id")) for item in data.get("data", []) if item.get("id")]
 
 
-def _chat_completion(config: LLMConfig, messages: List[dict]) -> tuple[str, str]:
+def chat_completion(
+    config: LLMConfig,
+    messages: List[dict],
+    temperature: float = 0.2,
+    max_tokens: int = 700,
+) -> tuple[str, str]:
     """Envoie la conversation au modele (POST /chat/completions). Retourne (texte, modele)."""
     base = config.base_url.rstrip("/")
     model = config.model.strip() or next(iter(list_models(config)), "")
@@ -127,6 +119,8 @@ def _chat_completion(config: LLMConfig, messages: List[dict]) -> tuple[str, str]
             "messages": messages,
             "temperature": 0.2,
             "max_tokens": 2500,  # le modèle « réfléchit » avant de répondre : 700 peut donner une réponse vide
+            "temperature": temperature,
+            "max_tokens": max_tokens,
         },
         timeout=config.timeout,
     )
@@ -135,43 +129,3 @@ def _chat_completion(config: LLMConfig, messages: List[dict]) -> tuple[str, str]
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise RuntimeError(f"Réponse inattendue du modèle : {str(data)[:200]}") from exc
     return text, model
-
-
-def generate_answer(question: str, hits: List[Hit], llm: Optional[LLMConfig] = None) -> Answer:
-    """Redige la reponse.
-
-    Utilise le modele Meta configure (API compatible OpenAI / vLLM) s'il y a une
-    API_KEY ; sinon, ou en cas d'echec, restitue le meilleur extrait avec sa source.
-    """
-    config = llm if llm is not None else LLMConfig.from_env()
-    error: Optional[str] = None
-
-    if config.configured:
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": build_prompt(question, hits)},
-        ]
-        try:
-            text, model = _chat_completion(config, messages)
-            if text:
-                return Answer(text=text, sources=hits, model=model)
-            error = "réponse vide du modèle"
-        except Exception as exc:
-            error = str(exc)
-
-    # shortcut: pas de redaction generative si le LLM echoue ou n'est pas configure.
-    if hits:
-        best = hits[0]
-        c = best.chunk
-        prefix = (
-            "(Le modèle Meta n'a pas répondu : réponse extractive de secours.)"
-            if error
-            else "(Aucun modèle de langage configuré : réponse extractive.)"
-        )
-        text = (
-            f"{prefix}\n\n"
-            f"Extrait le plus pertinent [{c.source} — page {c.page}] :\n{c.text}"
-        )
-    else:
-        text = "Aucun extrait pertinent n'a été trouvé dans les textes indexés."
-    return Answer(text=text, sources=hits, error=error)

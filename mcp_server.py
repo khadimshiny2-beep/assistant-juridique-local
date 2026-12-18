@@ -1,17 +1,16 @@
-"""Serveur MCP minimal : expose la recherche documentaire comme un outil."""
+"""Serveur MCP minimal : expose la recherche documentaire (rag.py) comme un outil."""
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 from typing import List
 
-from ingest import extract_chunks
-from rag import Hit, RagIndex
+import rag
 
 TEXTES_DIR = Path(__file__).resolve().parent / "textes"
 
 
-def build_server(index: RagIndex):
+def build_server():
     """Construit un serveur MCP stdio (paquet 'mcp' >= 2)."""
     try:
         from mcp.server.lowlevel import Server  # type: ignore
@@ -49,13 +48,16 @@ def build_server(index: RagIndex):
         arguments = params.arguments or {}
         query = arguments.get("query", "")
         k = int(arguments.get("k", 5))
-        hits: List[Hit] = index.search(query, k=k)
-        lines = []
-        for h in hits:
-            c = h.chunk
-            lines.append(
-                f"[source: {c.source}, page {c.page}, score {h.score:.2f}] {c.text}"
+        try:
+            extraits = rag.rechercher(query, k=k)
+        except Exception as exc:
+            return CallToolResult(
+                content=[TextContent(type="text", text=f"Recherche impossible : {exc}")]
             )
+        lines = [
+            f"[{e['titre']} — {e['article']} ({e['date']}), score {e['score']:.2f}] {e['texte']}"
+            for e in extraits
+        ]
         return CallToolResult(
             content=[TextContent(type="text", text="\n---\n".join(lines) or "Aucun resultat.")]
         )
@@ -68,25 +70,16 @@ def build_server(index: RagIndex):
     )
 
 
-def _load_textes(index: RagIndex) -> int:
-    """Indexe les PDF presents dans textes/ (s'il existe). Retourne le nombre de PDF lus."""
-    if not TEXTES_DIR.is_dir():
-        return 0
-    count = 0
-    for pdf in sorted(TEXTES_DIR.rglob("*.pdf")):
-        try:
-            index.add(extract_chunks(str(pdf), source=str(pdf.relative_to(TEXTES_DIR))))
-            count += 1
-        except Exception as exc:
-            print(f"PDF ignore {pdf.name}: {exc}", file=sys.stderr)
-    return count
+def preparer_index() -> None:
+    """Construit l'index (rag.py) s'il est absent et que textes/ contient des PDF."""
+    if rag.infos_index() is None and TEXTES_DIR.is_dir() and any(TEXTES_DIR.glob("*.pdf")):
+        rag.construire_index(verbeux=False)
 
 
 def main() -> None:
     """Point d'entree stdio du serveur MCP (a lancer a part)."""
-    index = RagIndex()
-    _load_textes(index)
-    server = build_server(index)
+    preparer_index()
+    server = build_server()
     if server is None:
         print("Le paquet 'mcp' (>= 2) est-il installe ? Le serveur MCP est indisponible.", file=sys.stderr)
         sys.exit(1)
