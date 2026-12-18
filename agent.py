@@ -8,12 +8,30 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import List, Optional
 
 DEFAULT_BASE_URL = "https://3mworg2ulu8jq-8000.proxy.runpod.net/v1"
+_CERTIFICATS_SYSTEME = ("/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem")
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """Contexte TLS avec un bundle CA valide (le Python miniconda du venv n'en a pas)."""
+    env = os.environ.get("SSL_CERT_FILE")
+    if env and os.path.isfile(env):
+        return ssl.create_default_context(cafile=env)
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        pass
+    for bundle in _CERTIFICATS_SYSTEME:
+        if os.path.isfile(bundle):
+            return ssl.create_default_context(cafile=bundle)
+    return ssl.create_default_context()
 
 
 @dataclass
@@ -48,10 +66,12 @@ def _http_json(method: str, url: str, api_key: str, payload: Optional[dict] = No
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            # Cloudflare (proxy RunPod) bloque l'User-Agent par défaut « Python-urllib ».
+            "User-Agent": "assistant-juridique-local/1.0",
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:300].strip()

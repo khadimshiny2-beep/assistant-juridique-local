@@ -96,7 +96,12 @@ class _MockLLMHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length) or b"{}")
         type(self).calls.append(
-            {"path": self.path, "auth": self.headers.get("Authorization"), "body": body}
+            {
+                "path": self.path,
+                "auth": self.headers.get("Authorization"),
+                "user_agent": self.headers.get("User-Agent"),
+                "body": body,
+            }
         )
         if self.path == "/v1/chat/completions":
             self._json({"choices": [{"message": {"content": "Réponse rédigée par le modèle Meta."}}]})
@@ -187,6 +192,15 @@ class RagTest(unittest.TestCase):
         self.assertIsNone(rag.infos_index())
 
 
+class SSLTest(unittest.TestCase):
+    def test_contexte_tls_charge_un_bundle_ca(self):
+        from agent import _ssl_context
+
+        with mock.patch.dict(os.environ, {"SSL_CERT_FILE": ""}):
+            ctx = _ssl_context()
+        self.assertGreater(ctx.cert_store_stats()["x509_ca"], 0)
+
+
 class LLMTest(_MockLLMServer):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -216,6 +230,7 @@ class LLMTest(_MockLLMServer):
         call = _MockLLMHandler.calls[-1]
         self.assertEqual(call["path"], "/v1/chat/completions")
         self.assertEqual(call["auth"], "Bearer test-key")
+        self.assertEqual(call["user_agent"], "assistant-juridique-local/1.0")
         self.assertEqual(call["body"]["model"], _MockLLMHandler.model_id)
         self.assertEqual(call["body"]["temperature"], 0.0)
         self.assertEqual([m["role"] for m in call["body"]["messages"]], ["system", "user"])
