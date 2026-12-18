@@ -2,16 +2,16 @@
 
 Branche le pipeline du Groupe 1 (rag.py : découpage par article, embeddings,
 index FAISS persistant, refus hors corpus, génération via API compatible
-OpenAI) sur une interface sombre aux couleurs de Meta. Le notebook
-assistant_juridique_groupe1.ipynb et la présentation SunuDroit_presentation.pptx
-sont consultables et téléchargeables depuis l'interface.
+OpenAI) sur une interface sombre aux couleurs du Sénégal (vert, jaune, rouge).
+La configuration du modèle Meta est lue dans le fichier .env du projet.
+Le notebook assistant_juridique_groupe1.ipynb et la présentation
+SunuDroit_presentation.pptx sont consultables et téléchargeables depuis l'interface.
 """
 from __future__ import annotations
 
 import base64
 import html
 import json
-import os
 import re
 import zipfile
 import xml.etree.ElementTree as ET
@@ -20,12 +20,11 @@ from pathlib import Path
 import streamlit as st
 
 import rag
-from agent import DEFAULT_BASE_URL, LLMConfig, list_models
+from agent import LLMConfig
 
 APP_TITLE = "Assistant juridique local"
 APP_ICON = "⚖️"
 ROOT_DIR = Path(__file__).resolve().parent
-TEXTES_DIR = ROOT_DIR / "textes"
 ASSETS_DIR = ROOT_DIR / "assets"
 NOTEBOOK_PATH = ROOT_DIR / "assistant_juridique_groupe1.ipynb"
 PRESENTATION_PATH = ROOT_DIR / "SunuDroit_presentation.pptx"
@@ -51,152 +50,6 @@ def _inject_css() -> None:
 
 def _step_title(num: str, label: str) -> str:
     return f'<div class="step-title"><span class="step-num">{num}</span><span>{label}</span></div>'
-
-
-# -- configuration ------------------------------------------------------------
-def _setting(name: str, default: str = "") -> str:
-    """Lit une variable d'environnement puis .streamlit/secrets.toml."""
-    value = os.environ.get(name)
-    if not value:
-        try:
-            value = st.secrets.get(name, "")
-        except Exception:
-            value = ""
-    return str(value or default).strip()
-
-
-def _init_state(defaults: dict) -> None:
-    if "history" not in st.session_state:
-        st.session_state.history = []
-    st.session_state.setdefault("llm_base_url", defaults["base_url"])
-    st.session_state.setdefault("llm_api_key", defaults["api_key"])
-    st.session_state.setdefault("llm_model", defaults["model"])
-
-
-def _current_llm(defaults: dict) -> LLMConfig:
-    return LLMConfig(
-        base_url=st.session_state.get("llm_base_url", defaults["base_url"]),
-        api_key=st.session_state.get("llm_api_key", defaults["api_key"]),
-        model=st.session_state.get("llm_model", defaults["model"]),
-    )
-
-
-# -- indexation (rag.py) ------------------------------------------------------
-def _sauvegarder_pdfs(fichiers) -> tuple[int, int]:
-    TEXTES_DIR.mkdir(exist_ok=True)
-    ajoutes = identiques = 0
-    for f in fichiers:
-        nom = Path(f.name).name
-        if not nom.lower().endswith(".pdf"):
-            continue
-        cible = TEXTES_DIR / nom
-        data = f.getvalue()
-        if cible.exists() and cible.read_bytes() == data:
-            identiques += 1
-            continue
-        cible.write_bytes(data)
-        ajoutes += 1
-    return ajoutes, identiques
-
-
-def _construire_index() -> None:
-    try:
-        with st.spinner("Indexation Groupe 1 (rag.py) : découpage par article, embeddings, FAISS..."):
-            corpus = rag.construire_index(verbeux=False)
-        nb_pdf = len({c["fichier"] for c in corpus})
-        st.toast(f"{len(corpus)} articles indexés depuis {nb_pdf} PDF.")
-    except Exception as exc:
-        st.error(f"Indexation impossible : {exc}")
-
-
-def _render_sidebar(defaults: dict):
-    icon_uri = _asset_uri("meta_icon.svg")
-    icon_html = f'<img src="{icon_uri}" alt="Meta"/>' if icon_uri else ""
-
-    with st.sidebar:
-        st.markdown(
-            f'<div class="side-brand">{icon_html}<div>'
-            '<div class="brand-name">Assistant juridique</div>'
-            '<div class="brand-sub">Sunu Droit · rag.py · FAISS</div>'
-            "</div></div>",
-            unsafe_allow_html=True,
-        )
-
-        st.markdown(_step_title("1", "Préparer les documents"), unsafe_allow_html=True)
-        st.caption("Moteur `rag.py` : découpage par article, embeddings, index FAISS persistant.")
-        uploaded = st.file_uploader(
-            "Importez des PDF (textes officiels sénégalais)",
-            type=["pdf"],
-            accept_multiple_files=True,
-        )
-        if uploaded and st.button("Indexer les PDF importés", type="primary"):
-            ajoutes, identiques = _sauvegarder_pdfs(uploaded)
-            if ajoutes:
-                _construire_index()
-            elif identiques:
-                st.info("Ces PDF sont déjà dans `textes/`.")
-
-        local_pdfs = sorted(TEXTES_DIR.glob("*.pdf")) if TEXTES_DIR.is_dir() else []
-        if local_pdfs:
-            st.caption(f"Dossier `textes/` : {len(local_pdfs)} PDF disponible(s).")
-            if st.button("Indexer le dossier textes/"):
-                _construire_index()
-
-        infos = rag.infos_index()
-        if infos:
-            st.success(f"Index prêt : {infos[0]} articles depuis {infos[1]} PDF.")
-            if st.button("Vider l'index"):
-                rag.supprimer_index()
-                st.session_state.history = []
-                st.rerun()
-        else:
-            st.warning("Aucun document indexé pour le moment.")
-
-        st.markdown(_step_title("2", "Modèle Meta (Llama)"), unsafe_allow_html=True)
-        st.text_input(
-            "API_KEY",
-            type="password",
-            key="llm_api_key",
-            placeholder="Colle la clé affichée sur RunPod",
-            help="Clé de l'API RunPod. Elle reste dans ta session et n'est jamais affichée en clair.",
-        )
-        with st.expander("Réglages de connexion", expanded=False):
-            st.text_input(
-                "BASE_URL",
-                key="llm_base_url",
-                help="Endpoint compatible OpenAI, terminé par /v1.",
-            )
-            st.text_input(
-                "Modèle",
-                key="llm_model",
-                placeholder="auto (détecté via /models)",
-            )
-            if st.button("Tester la connexion", key="test_llm"):
-                config = _current_llm(defaults)
-                if not config.api_key:
-                    st.warning("Renseignez d'abord l'API_KEY.")
-                else:
-                    try:
-                        with st.spinner("Connexion au modèle Meta..."):
-                            models = list_models(config)
-                        st.success(
-                            "Connexion OK — " + (", ".join(models[:3]) or "aucun modèle listé")
-                        )
-                    except Exception as exc:
-                        st.error(f"Échec : {exc}")
-
-        ready = bool(str(st.session_state.get("llm_api_key", "")).strip())
-        status_cls = "llm-status ready" if ready else "llm-status"
-        status_txt = (
-            "Meta Llama activé — rédaction générative"
-            if ready
-            else "Mode extractif — ajoutez l'API_KEY pour activer Meta"
-        )
-        st.markdown(
-            f'<div class="{status_cls}"><span class="dot"></span>{status_txt}</div>',
-            unsafe_allow_html=True,
-        )
-    return infos
 
 
 # -- affichage de la réponse ---------------------------------------------------
@@ -248,9 +101,16 @@ def _display_answer(reponse: rag.Reponse) -> None:
             st.write(e.get("texte", ""))
 
 
-def _render_assistant(defaults: dict, infos) -> None:
+def _render_assistant(infos) -> None:
+    if "history" not in st.session_state:
+        st.session_state.history = []
     with st.container(border=True):
-        st.markdown(_step_title("3", "Poser une question"), unsafe_allow_html=True)
+        st.markdown(_step_title("1", "Poser une question"), unsafe_allow_html=True)
+        if not infos:
+            st.warning(
+                "Index absent : lancez `python rag.py index` dans le terminal "
+                "(les PDF doivent être dans `textes/`)."
+            )
         with st.form("question_form", border=False):
             question = st.text_area(
                 "Votre question sur les textes officiels :",
@@ -264,13 +124,10 @@ def _render_assistant(defaults: dict, infos) -> None:
         if ask:
             if not question.strip():
                 st.warning("Veuillez écrire une question.")
-            elif not infos:
-                st.error("Indexez d'abord des documents dans la barre latérale.")
             else:
-                config = _current_llm(defaults)
                 with st.spinner("Recherche dans les textes et rédaction de la réponse..."):
                     try:
-                        reponse = rag.repondre(question.strip(), llm=config)
+                        reponse = rag.repondre(question.strip())
                     except Exception as exc:
                         st.error(f"Recherche impossible : {exc}")
                         reponse = None
@@ -423,13 +280,17 @@ def main() -> None:
     st.set_page_config(page_title=APP_TITLE, page_icon=APP_ICON, layout="wide")
     rag.configurer_racine(ROOT_DIR)
     _inject_css()
-    defaults = {
-        "base_url": _setting("BASE_URL", DEFAULT_BASE_URL),
-        "api_key": _setting("API_KEY") or _setting("OPENAI_API_KEY"),
-        "model": _setting("MODEL") or _setting("JURIDIQUE_LLM_MODEL"),
-    }
-    _init_state(defaults)
-    infos = _render_sidebar(defaults)
+    infos = rag.infos_index()
+    etat_index = (
+        f'<span class="chip">📚 {infos[0]} articles · {infos[1]} PDF</span>'
+        if infos
+        else '<span class="chip chip-warn">⚠️ Index absent</span>'
+    )
+    etat_llm = (
+        '<span class="chip chip-ok">● Meta Llama configuré (.env)</span>'
+        if LLMConfig.from_env().configured
+        else '<span class="chip chip-warn">○ Mode extractif — .env incomplet</span>'
+    )
 
     # -- en-tête ------------------------------------------------------------
     logo_uri = _asset_uri("meta_logo.svg")
@@ -444,14 +305,15 @@ def main() -> None:
             <h1>Assistant juridique <span class="grad">local</span></h1>
             <p class="hero-sub">Posez vos questions sur les textes officiels sénégalais : réponses
             sourcées (titre, article, date) grâce au pipeline <strong>Groupe 1</strong> branché
-            via <strong>rag.py</strong> (découpage par article, mContriever + FAISS) et à un
-            modèle <strong>Meta Llama</strong>.</p>
+            via <strong>rag.py</strong> (découpage par article, mContriever + FAISS) et au
+            modèle <strong>Meta Llama</strong> configuré dans <strong>.env</strong>.</p>
             <div class="chips">
               <span class="chip">⚖️ Textes officiels</span>
               <span class="chip">🔎 rag.py · FAISS</span>
               <span class="chip">📓 Notebook Groupe 1</span>
               <span class="chip">🎤 Présentation SunuDroit</span>
-              <span class="chip chip-meta">Meta Llama · vLLM</span>
+              {etat_index}
+              {etat_llm}
             </div>
           </div>
           <div class="hero-brand">{logo_html}<span>Propulsé par<br><strong>Meta Llama</strong></span></div>
@@ -464,7 +326,7 @@ def main() -> None:
         ["💬 Assistant", "📓 Notebook Groupe 1", "🎤 Présentation SunuDroit"]
     )
     with tab_assistant:
-        _render_assistant(defaults, infos)
+        _render_assistant(infos)
     with tab_notebook:
         _render_notebook()
     with tab_presentation:
@@ -479,7 +341,7 @@ def main() -> None:
         <div class="app-footer">
           <div class="footer-left">{footer_icon_html}<span>Sunu Droit · Groupe 1 :
           <strong>rag.py</strong> (mContriever · FAISS) · Notebook & présentation intégrés ·
-          <strong>Meta Llama (vLLM)</strong></span></div>
+          <strong>Meta Llama (vLLM)</strong> · <strong>.env</strong></span></div>
           <span class="footer-arch">Utilisateur → Streamlit → rag.py → Meta Llama → Réponse sourcée</span>
         </div>
         """,

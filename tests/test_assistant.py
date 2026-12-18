@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import rag  # noqa: E402
-from agent import LLMConfig, chat_completion, list_models  # noqa: E402
+from agent import LLMConfig, charger_dotenv, chat_completion, list_models  # noqa: E402
 from ingest import extract_chunks, extract_text  # noqa: E402
 
 ENV_NEUTRE = {
@@ -192,6 +192,27 @@ class RagTest(unittest.TestCase):
         self.assertIsNone(rag.infos_index())
 
 
+class DotenvTest(unittest.TestCase):
+    def test_charge_dotenv_sans_ecraser_et_alimente_llmconfig(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fichier = Path(tmp) / ".env"
+            fichier.write_text(
+                "# commentaire\nBASE_URL=\"https://exemple.test/v1\"\n"
+                "API_KEY=cle-du-fichier\nexport MODEL=mon-modele\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"API_KEY": "deja-definie"}, clear=True):
+                charger_dotenv(fichier)
+                self.assertEqual(os.environ["BASE_URL"], "https://exemple.test/v1")
+                self.assertEqual(os.environ["API_KEY"], "deja-definie")
+                self.assertEqual(os.environ["MODEL"], "mon-modele")
+                config = LLMConfig.from_env()
+                self.assertTrue(config.configured)
+                self.assertEqual(config.base_url, "https://exemple.test/v1")
+                self.assertEqual(config.api_key, "deja-definie")
+                self.assertEqual(config.model, "mon-modele")
+
+
 class SSLTest(unittest.TestCase):
     def test_contexte_tls_charge_un_bundle_ca(self):
         from agent import _ssl_context
@@ -258,81 +279,61 @@ class LLMTest(_MockLLMServer):
         self.assertIn("Serveur de génération indisponible", reponse.texte)
 
 
-class UploadTest(unittest.TestCase):
-    def test_sauvegarde_pdf_dans_textes_sans_traversee(self):
-        import app as app_module
-
-        class FauxUpload:
-            def __init__(self, name, data):
-                self.name = name
-                self._data = data
-
-            def getvalue(self):
-                return self._data
-
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
-            app_module, "TEXTES_DIR", Path(tmp) / "textes"
-        ):
-            fichiers = [FauxUpload("loi.pdf", b"%PDF-1.4"), FauxUpload("../evil.pdf", b"%PDF-1.5")]
-            self.assertEqual(app_module._sauvegarder_pdfs(fichiers), (2, 0))
-            self.assertTrue((Path(tmp) / "textes" / "loi.pdf").exists())
-            self.assertTrue((Path(tmp) / "textes" / "evil.pdf").exists())
-            self.assertFalse((Path(tmp) / "evil.pdf").exists())
-            self.assertEqual(
-                app_module._sauvegarder_pdfs([FauxUpload("loi.pdf", b"%PDF-1.4")]), (0, 1)
-            )
-
-
 class StreamlitAppTest(_MockLLMServer):
-    def test_interface_indexe_repond_et_montre_les_documents_groupe1(self):
+    def test_interface_sans_sidebar_repond_et_montre_les_documents_groupe1(self):
         from streamlit.testing.v1 import AppTest
 
-        with mock.patch.dict(os.environ, ENV_NEUTRE), tempfile.TemporaryDirectory() as tmp:
+        env = {**ENV_NEUTRE, "API_KEY": "test-key", "BASE_URL": self.base_url}
+        with mock.patch.dict(os.environ, env), tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             _preparer_dossier(tmp_path)
             shutil.copytree(ROOT / "assets", tmp_path / "assets")
             shutil.copy(ROOT / "assistant_juridique_groupe1.ipynb", tmp_path)
             shutil.copy(ROOT / "SunuDroit_presentation.pptx", tmp_path)
             shutil.copy(ROOT / "app.py", tmp_path / "app.py")
+            rag.configurer_racine(tmp_path)
+            _MockLLMHandler.calls.clear()
+            try:
+                at = AppTest.from_file(str(tmp_path / "app.py"), default_timeout=60).run()
+                self.assertFalse(at.exception)
+                # Les sections « Préparer les documents » et « Modèle Meta » ont disparu
+                self.assertFalse(any(b.label.startswith("Indexer") for b in at.button))
+                self.assertFalse(any(t.label in ("API_KEY", "BASE_URL") for t in at.text_input))
+                self.assertTrue(any("Assistant juridique" in m.value for m in at.markdown))
+                self.assertTrue(any("Index absent" in w.value for w in at.warning))
+                self.assertTrue(next(b for b in at.button if b.label == "Répondre").disabled)
 
-            at = AppTest.from_file(str(tmp_path / "app.py"), default_timeout=60).run()
-            self.assertFalse(at.exception)
-            self.assertTrue(any("Assistant juridique" in m.value for m in at.markdown))
-            self.assertTrue(any("Aucun document indexé" in w.value for w in at.warning))
+                # Une fois l'index construit (CLI rag.py), on peut répondre avec la config .env
+                rag.construire_index(verbeux=False)
+                at.run()
+                self.assertFalse(at.exception)
+                self.assertFalse(any("Index absent" in w.value for w in at.warning))
+                self.assertFalse(next(b for b in at.button if b.label == "Répondre").disabled)
+                self.assertTrue(any("Meta Llama configuré" in m.value for m in at.markdown))
 
-            # Notebook et présentation intégrés dans les onglets + téléchargements
-            self.assertEqual(len(at.get("download_button")), 2)
-            cartes = [m.value for m in at.markdown if m.value.startswith('<div class="slide-card">')]
-            self.assertEqual(len(cartes), 10)
-            self.assertTrue(any("Diapositive 10 / 10" in v for v in cartes))
-            self.assertTrue(any("Corpus — Daouda KA" in m.value or "Daouda KA" in m.value for m in at.markdown))
+                # Notebook et présentation intégrés dans les onglets + téléchargements
+                self.assertEqual(len(at.get("download_button")), 2)
+                cartes = [m.value for m in at.markdown if m.value.startswith('<div class="slide-card">')]
+                self.assertEqual(len(cartes), 10)
+                self.assertTrue(any("Diapositive 10 / 10" in v for v in cartes))
+                self.assertTrue(any("Daouda KA" in m.value for m in at.markdown))
 
-            index_btn = next(b for b in at.button if b.label == "Indexer le dossier textes/")
-            index_btn.click().run()
-            self.assertFalse(at.exception)
-            self.assertTrue(any("Index prêt" in s.value for s in at.success))
-            self.assertTrue((tmp_path / "index" / "articles.faiss").exists())
+                at.text_area[0].set_value("Quel est l'âge minimum pour le mariage ?")
+                next(b for b in at.button if b.label == "Répondre").click().run()
+                self.assertFalse(at.exception)
+                self.assertTrue(any("Réponse rédigée par le modèle Meta." in m.value for m in at.markdown))
+                self.assertTrue(any("Généré par meta-llama/Llama-3.1-8B-Instruct" in m.value for m in at.markdown))
+                self.assertTrue(any("Article 111" in c.value for c in at.caption))
+                self.assertEqual(len(_MockLLMHandler.calls), 1)
+                self.assertEqual(_MockLLMHandler.calls[0]["auth"], "Bearer test-key")
 
-            api_key_input = next(t for t in at.text_input if t.label == "API_KEY")
-            api_key_input.set_value("test-key").run()
-            base_url_input = next(t for t in at.text_input if t.label == "BASE_URL")
-            base_url_input.set_value(self.base_url).run()
-
-            at.text_area[0].set_value("Quel est l'âge minimum pour le mariage ?")
-            answer_btn = next(b for b in at.button if b.label == "Répondre")
-            self.assertFalse(answer_btn.disabled)
-            answer_btn.click().run()
-            self.assertFalse(at.exception)
-            self.assertTrue(any("Réponse rédigée par le modèle Meta." in m.value for m in at.markdown))
-            self.assertTrue(any("Généré par meta-llama/Llama-3.1-8B-Instruct" in m.value for m in at.markdown))
-            self.assertTrue(any("Article 111" in c.value for c in at.caption))
-            self.assertEqual(len(_MockLLMHandler.calls), 1)
-
-            at.text_area[0].set_value("Que dit l'article 999 du Code de la famille ?")
-            next(b for b in at.button if b.label == "Répondre").click().run()
-            self.assertFalse(at.exception)
-            self.assertTrue(any("Je ne trouve pas" in i.value for i in at.info))
-            self.assertEqual(len(_MockLLMHandler.calls), 1)  # refus sans appel au modèle
+                at.text_area[0].set_value("Que dit l'article 999 du Code de la famille ?")
+                next(b for b in at.button if b.label == "Répondre").click().run()
+                self.assertFalse(at.exception)
+                self.assertTrue(any("Je ne trouve pas" in i.value for i in at.info))
+                self.assertEqual(len(_MockLLMHandler.calls), 1)  # refus sans appel au modèle
+            finally:
+                rag.configurer_racine(ROOT)
 
 
 if __name__ == "__main__":

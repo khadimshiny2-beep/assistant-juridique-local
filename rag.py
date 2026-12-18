@@ -5,8 +5,8 @@ Usage :
     python rag.py ask "question"     # pose une question en ligne de commande
     python rag.py check              # vérifie la connexion au serveur de génération
 
-La clé API est lue dans le fichier .env ou l'environnement (jamais dans le code).
-L'interface Streamlit (app.py) importe ce module : indexation, recherche et
+La clé API est lue dans le fichier .env de la racine (chargé par agent.py) ou
+dans l'environnement (jamais dans le code). L'interface Streamlit (app.py) importe ce module : indexation, recherche et
 génération. Les dépendances lourdes sont optionnelles : PyMuPDF (sinon
 pypdfium2), mContriever/transformers (sinon encodage lexical hors ligne).
 """
@@ -29,12 +29,6 @@ DOSSIER_INDEX = RACINE / "index"
 FICHIER_INDEX = DOSSIER_INDEX / "articles.faiss"
 FICHIER_META = DOSSIER_INDEX / "articles.json"
 
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv(RACINE / ".env", override=True)
-except ImportError:  # python-dotenv optionnel (l'interface lit aussi ses propres réglages)
-    pass
 # transformers 5.x charge par défaut des « hub kernels » (CUDA, inutiles sur CPU) dont la DLL
 # est bloquée par le contrôle d'applications Windows de ce PC : on les désactive.
 os.environ.setdefault("USE_HUB_KERNELS", "NO")

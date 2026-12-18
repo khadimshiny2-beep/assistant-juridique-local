@@ -12,10 +12,41 @@ import ssl
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import List, Optional
 
 DEFAULT_BASE_URL = "https://3mworg2ulu8jq-8000.proxy.runpod.net/v1"
 _CERTIFICATS_SYSTEME = ("/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem")
+
+
+def charger_dotenv(chemin: Optional[Path] = None) -> None:
+    """Charge un fichier .env (CLE=valeur) sans écraser les variables déjà définies.
+
+    Sans dépendance externe : l'interface, rag.py et mcp_server.py en héritent
+    automatiquement. Les variables déjà définies dans l'environnement sont conservées.
+    """
+    fichier = Path(chemin) if chemin is not None else Path(__file__).resolve().parent / ".env"
+    try:
+        lignes = fichier.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return
+    for ligne in lignes:
+        ligne = ligne.strip()
+        if not ligne or ligne.startswith("#"):
+            continue
+        if ligne.startswith("export "):
+            ligne = ligne[7:].lstrip()
+        cle, sep, valeur = ligne.partition("=")
+        cle = cle.strip()
+        if not sep or not cle:
+            continue
+        valeur = valeur.strip()
+        if len(valeur) >= 2 and valeur[0] == valeur[-1] and valeur[0] in "\"'":
+            valeur = valeur[1:-1]
+        os.environ.setdefault(cle, valeur)
+
+
+charger_dotenv()
 
 
 def _ssl_context() -> ssl.SSLContext:

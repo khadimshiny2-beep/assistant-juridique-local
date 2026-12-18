@@ -1,6 +1,6 @@
 # Assistant juridique local — Sunu Droit (Groupe 1, IndabaX Sénégal 2026)
 
-Agent conversationnel qui répond aux questions sur les textes officiels sénégalais et indique ses sources (titre, article, date, fichier). Interface Streamlit sombre aux couleurs de Meta. Le pipeline du Groupe 1 est branché sur l'interface via **`rag.py`** (découpage par article, embeddings mContriever avec repli lexical hors ligne, index FAISS persistant, seuil de refus, prompt strict) et la rédaction est confiée à un modèle **Meta Llama** servi par vLLM/RunPod (API compatible OpenAI).
+Agent conversationnel qui répond aux questions sur les textes officiels sénégalais et indique ses sources (titre, article, date, fichier). Interface Streamlit sombre aux couleurs du Sénégal (vert, jaune, rouge), sans barre latérale. Le pipeline du Groupe 1 est branché sur l'interface via **`rag.py`** (découpage par article, embeddings mContriever avec repli lexical hors ligne, index FAISS persistant, seuil de refus, prompt strict) et la rédaction est confiée à un modèle **Meta Llama** servi par vLLM/RunPod (API compatible OpenAI), configuré via le fichier **`.env`** du projet.
 
 ## Architecture
 
@@ -20,7 +20,8 @@ Serveur MCP (mcp_server.py) → rag.py (outil search_documents)
 | FAISS | Index vectoriel persistant `index/articles.faiss` + `index/articles.json` | `rag.py` (`construire_index`, `rechercher`) |
 | Seuil & refus | Refus sans appeler le modèle sous `SEUIL` (0.40 mContriever) / `SEUIL_LEXICAL` (0.22 lexical) | `rag.py` (`repondre`) |
 | Meta Llama via vLLM / RunPod | Client HTTP compatible OpenAI sans dépendance (`/models`, `/chat/completions`) | `agent.py` |
-| Interface + `assets/` | Assistant, notebook, présentation, logos Meta et thème sombre | `app.py`, `assets/` |
+| Configuration `.env` | `agent.py` charge `.env` à l'import (stdlib, sans `python-dotenv`) ; l'interface, `rag.py` et MCP en héritent | `.env`, `.env.example` |
+| Interface + `assets/` | Assistant, notebook, présentation, logos Meta et thème sombre aux couleurs du Sénégal | `app.py`, `assets/` |
 | Notebook Groupe 1 | Pipeline Colab complet (corpus, recherche, modèle, Gradio, tests) | `assistant_juridique_groupe1.ipynb` |
 | Présentation | Diaporama Sunu Droit (10 diapositives) | `SunuDroit_presentation.pptx` |
 | MCP | Expose `search_documents(query, k)` | `mcp_server.py` |
@@ -28,13 +29,13 @@ Serveur MCP (mcp_server.py) → rag.py (outil search_documents)
 ### Intégration des livrables du Groupe 1 dans l'interface
 
 - **`rag.py`** : l'interface importe directement ce module (plus de moteur dupliqué).
-  - **Indexation** : barre latérale → import de PDF (copiés dans `textes/`) ou **Indexer le dossier textes/** → `rag.construire_index()` écrit `index/articles.faiss` + `index/articles.json` (un morceau par article, coupé à 1500 caractères).
+  - **Indexation** : pas de section d'import dans l'interface ; les PDF sont déposés dans `textes/` puis `python rag.py index` (ou `rag.construire_index()`) écrit `index/articles.faiss` + `index/articles.json` (un morceau par article, coupé à 1500 caractères).
   - **Recherche et réponse** : `rag.repondre(question, llm=LLMConfig(...))` cherche les `K=4` articles les plus proches, refuse clairement sous le seuil (`REFUS`), ou rédige avec le prompt strict du Groupe 1 (citation du titre, de l'article, de la date et de la phrase source). Une question sur un article précis (« Que dit l'article 147… ») retrouve l'article demandé ; un numéro absent (ex. article 999) déclenche le refus.
   - **Repli** : sans `API_KEY`, ou si le serveur ne répond pas, l'interface affiche les extraits les plus pertinents (mode extractif / secours) avec l'erreur exacte, et non une réponse inventée.
   - **CLI et MCP** : `python rag.py index|ask|check` reste utilisable, et `mcp_server.py` s'appuie sur `rag.rechercher` pour l'outil `search_documents`.
 - **`assistant_juridique_groupe1.ipynb`** : onglet **📓 Notebook Groupe 1** — sections par responsable (Daouda KA corpus, Ababacar Sedikh GUEYE recherche, Ahmadoul Khadim GUEYE modèle/prompt, Kémo BADJI interface, Abdou Aziz SAMB tests), code consultable dans des expanders et bouton de téléchargement.
 - **`SunuDroit_presentation.pptx`** : onglet **🎤 Présentation SunuDroit** — les 10 diapositives sont lues directement dans le `.pptx` (titre + contenu) et téléchargeables.
-- **Dépendances optionnelles** : PyMuPDF (`fitz`) → repli `pypdfium2` ; `torch` + `transformers` (mContriever) → repli lexical hors ligne ; `python-dotenv` → facultatif ; `openai` → remplacé par le client stdlib `agent.py`.
+- **Dépendances optionnelles** : PyMuPDF (`fitz`) → repli `pypdfium2` ; `torch` + `transformers` (mContriever) → repli lexical hors ligne ; `.env` → chargé par `agent.py` sans dépendance ; `openai` → remplacé par le client stdlib `agent.py`.
 
 ## Installation
 
@@ -47,51 +48,54 @@ pip install -r requirements.txt
 Optionnel pour le mode complet (équivalent notebook Colab) :
 
 ```bash
-pip install pymupdf python-dotenv
+pip install pymupdf
 pip install torch transformers   # embeddings mContriever (télécharge facebook/mcontriever-msmarco)
 ```
 
 Sans ces paquets, tout fonctionne hors ligne : PyMuPDF → pypdfium2, mContriever → encodage lexical déterministe (`JURIDIQUE_EMBEDDING=lexical` permet de forcer ce mode).
 
+## Configuration (.env)
+
+Copier `.env.example` vers `.env` à la racine du projet (ignoré par git) et y renseigner la clé :
+
+```bash
+cp .env.example .env
+```
+
+```dotenv
+BASE_URL=https://3mworg2ulu8jq-8000.proxy.runpod.net/v1
+API_KEY=la_clé_affichée_à_l_écran
+MODEL=
+```
+
+`agent.py` charge automatiquement ce `.env` à l'import, sans `python-dotenv` : l'interface, `rag.py` et `mcp_server.py` en hérent. Les variables d'environnement déjà définies gardent la priorité. `MODEL` est optionnel : laissé vide, le modèle est détecté via `GET /models`. Ne jamais committer `.env` ni la clé.
+
 ## Lancer l'interface Streamlit
+
+Préparer `textes/` et l'index (une seule fois, ou après ajout de PDF) :
 
 ```bash
 source .venv/bin/activate
+python recolter_textes.py selection   # facultatif : télécharge les 18 textes de départ
+python rag.py index                   # textes/*.pdf → index/articles.faiss + articles.json
 streamlit run app.py
 ```
 
 Puis ouvrir http://localhost:8501 :
 
-1. Barre latérale **1. Préparer les documents** : importer des PDF ou cliquer sur **Indexer le dossier textes/** (les PDF importés sont enregistrés dans `textes/` puis indexés par `rag.py`). L'index est persistant dans `index/` (ignoré par git).
-2. **2. Modèle Meta (Llama)** : coller l'`API_KEY` affichée sur RunPod dans le champ masqué (le `BASE_URL` est déjà prérempli) ; **Tester la connexion** vérifie `GET /models`.
-3. **3. Poser une question** : la réponse s'affiche avec le modèle utilisé (« Généré par … », « Mode extractif », « Hors corpus — refus »), les sources (titre, article, date, fichier, score) et les extraits utilisés.
-4. Onglets **📓 Notebook Groupe 1** et **🎤 Présentation SunuDroit** : consulter et télécharger les livrables du Groupe 1.
-
-Pour remplir `textes/` avec la sélection fournie (18 textes de `index.csv`) :
-
-```bash
-python recolter_textes.py selection
-```
+1. La barre latérale a été retirée : la configuration vient de `.env` et l'index existant est chargé automatiquement (`892 articles · 1 PDF` et `Meta Llama configuré (.env)` sont affichés dans l'en-tête). Si l'index est absent, l'interface l'indique et demande `python rag.py index`.
+2. **Poser une question** : la réponse s'affiche avec le modèle utilisé (« Généré par … », « Mode extractif », « Hors corpus — refus »), les sources (titre, article, date, fichier, score) et les extraits utilisés.
+3. Onglets **📓 Notebook Groupe 1** et **🎤 Présentation SunuDroit** : consulter et télécharger les livrables du Groupe 1.
 
 ## Modèle Meta (Llama via vLLM / RunPod)
 
-L'agent appelle une API compatible OpenAI (`GET /v1/models`, `POST /v1/chat/completions`) :
+L'agent appelle une API compatible OpenAI (`GET /v1/models`, `POST /v1/chat/completions`). La configuration est lue dans `.env` à la racine (recommandé, chargé automatiquement) ou dans les variables d'environnement (`BASE_URL`, `API_KEY`, `MODEL`), qui restent prioritaires si elles sont déjà définies :
 
+```bash
+BASE_URL=https://3mworg2ulu8jq-8000.proxy.runpod.net/v1 API_KEY=ta_cle streamlit run app.py
 ```
-BASE_URL=https://3mworg2ulu8jq-8000.proxy.runpod.net/v1
-API_KEY=la_clé_affichée_à_l_écran
-```
 
-Trois façons de fournir la clé (ne jamais la committer) :
-
-1. **Interface** (recommandé) : la coller dans le champ `API_KEY` de la barre latérale (champ masqué, conservé seulement dans la session).
-2. **Variables d'environnement** :
-   ```bash
-   BASE_URL=https://3mworg2ulu8jq-8000.proxy.runpod.net/v1 API_KEY=ta_cle streamlit run app.py
-   ```
-3. **Secrets Streamlit** : copier `.streamlit/secrets.toml.example` vers `.streamlit/secrets.toml` (ignoré par git) et y coller la clé.
-
-Le champ `MODEL` est optionnel : laissé vide, le modèle est détecté automatiquement via `GET /models`. Sans clé ou si le pod RunPod ne répond pas, l'interface bascule sur les extraits de `rag.py` et affiche l'erreur exacte. En ligne de commande (`python rag.py ask/check`), les variables `BASE_URL`, `API_KEY`, `MODEL` (ou un fichier `.env` si `python-dotenv` est installé) sont lues.
+Sans clé ou si le pod RunPod ne répond pas, l'interface bascule sur les extraits de `rag.py` et affiche l'erreur exacte. En ligne de commande (`python rag.py ask/check`), le `.env` est chargé de la même façon par `agent.py`.
 
 Variables utiles de `rag.py` : `SEUIL` (0.40), `SEUIL_LEXICAL` (0.22), `K` (4), `JURIDIQUE_EMBEDDING=lexical` (force l'encodage lexical hors ligne).
 
@@ -119,7 +123,7 @@ Serveur MCP stdio qui construit l'index `rag.py` depuis `textes/` s'il est absen
 python -m unittest discover -s tests -v
 ```
 
-7 tests stdlib (`unittest`) couvrent : extraction PDF, indexation `rag.py` + recherche par article + article exact + refus + repli lexical, client HTTP OpenAI-compatible et repli en cas d'erreur (faux serveur local), parcours Streamlit complet (indexation du dossier `textes/`, réponse générée avec le faux modèle Meta, sources, refus article 999, onglets notebook/présentation et boutons de téléchargement), et sauvegarde sécurisée des PDF importés.
+8 tests stdlib (`unittest`) couvrent : extraction PDF, chargement du `.env` sans écraser l'environnement et alimentation de `LLMConfig`, contexte TLS, indexation `rag.py` + recherche par article + article exact + refus + repli lexical, client HTTP OpenAI-compatible et repli en cas d'erreur (faux serveur local), et parcours Streamlit complet sans barre latérale (index absent puis construit, réponse générée avec le faux modèle Meta configuré par l'environnement, sources, refus article 999, onglets notebook/présentation et boutons de téléchargement).
 
 ---
 
