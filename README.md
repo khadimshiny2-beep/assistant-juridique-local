@@ -1,13 +1,13 @@
-# Assistant juridique local — Sunu Droit (Groupe 1, IndabaX Sénégal 2026)
+# Assistant juridique local — Sunu Droit (Groupe 4, IndabaX Sénégal 2026)
 
-Agent conversationnel qui répond aux questions sur les textes officiels sénégalais et indique ses sources (titre, article, date, fichier). Interface Streamlit sombre aux couleurs du Sénégal (vert, jaune, rouge), sans barre latérale. Le pipeline du Groupe 1 est branché sur l'interface via **`rag.py`** (découpage par article, embeddings mContriever avec repli lexical hors ligne, index FAISS persistant, seuil de refus, prompt strict) et la rédaction est confiée à un modèle **Meta Llama** servi par vLLM/RunPod (API compatible OpenAI), configuré via le fichier **`.env`** du projet.
+Agent conversationnel qui répond aux questions sur les textes officiels sénégalais et indique ses sources (titre, article, date, fichier). Interface Streamlit sombre aux couleurs du Sénégal (vert, jaune, rouge), sans barre latérale. Le pipeline du Groupe 4 est branché sur l'interface via **`rag.py`** (découpage par article, embeddings mContriever avec repli lexical hors ligne, index FAISS persistant, seuil de refus, prompt strict) et la rédaction est confiée à un modèle **Meta Llama** servi par vLLM/RunPod (API compatible OpenAI), configuré via le fichier **`.env`** du projet.
 
 ## Architecture
 
 ```
 Utilisateur → Interface Streamlit (app.py)
                 ├─ onglet 💬 Assistant → rag.py (FAISS) → Meta Llama (agent.py) → réponse sourcée
-                ├─ onglet 📓 Notebook Groupe 1 → assistant_juridique_groupe1.ipynb
+                ├─ onglet 📓 Notebook Groupe 4 → assistant_juridique_groupe4.ipynb
                 └─ onglet 🎤 Présentation SunuDroit → SunuDroit_presentation.pptx
 Serveur MCP (mcp_server.py) → rag.py (outil search_documents)
 ```
@@ -22,18 +22,18 @@ Serveur MCP (mcp_server.py) → rag.py (outil search_documents)
 | Meta Llama via vLLM / RunPod | Client HTTP compatible OpenAI sans dépendance (`/models`, `/chat/completions`) | `agent.py` |
 | Configuration `.env` | `agent.py` charge `.env` à l'import (stdlib, sans `python-dotenv`) ; l'interface, `rag.py` et MCP en héritent | `.env`, `.env.example` |
 | Interface + `assets/` | Assistant, notebook, présentation, logos Meta et thème sombre aux couleurs du Sénégal | `app.py`, `assets/` |
-| Notebook Groupe 1 | Pipeline Colab complet (corpus, recherche, modèle, Gradio, tests) | `assistant_juridique_groupe1.ipynb` |
+| Notebook Groupe 4 | Pipeline Colab complet (corpus, recherche, modèle, Gradio, tests) | `assistant_juridique_groupe4.ipynb` |
 | Présentation | Diaporama Sunu Droit (10 diapositives) | `SunuDroit_presentation.pptx` |
 | MCP | Expose `search_documents(query, k)` | `mcp_server.py` |
 
-### Intégration des livrables du Groupe 1 dans l'interface
+### Intégration des livrables du Groupe 4 dans l'interface
 
 - **`rag.py`** : l'interface importe directement ce module (plus de moteur dupliqué).
   - **Indexation** : pas de section d'import dans l'interface ; les PDF sont déposés dans `textes/` puis `python rag.py index` (ou `rag.construire_index()`) écrit `index/articles.faiss` + `index/articles.json` (un morceau par article, coupé à 1500 caractères).
-  - **Recherche et réponse** : `rag.repondre(question, llm=LLMConfig(...))` cherche les `K=4` articles les plus proches, refuse clairement sous le seuil (`REFUS`), ou rédige avec le prompt strict du Groupe 1 (citation du titre, de l'article, de la date et de la phrase source). Une question sur un article précis (« Que dit l'article 147… ») retrouve l'article demandé ; un numéro absent (ex. article 999) déclenche le refus.
+  - **Recherche et réponse** : `rag.repondre(question, llm=LLMConfig(...))` cherche les `K=4` articles les plus proches, refuse clairement sous le seuil (`REFUS`), ou rédige avec le prompt strict du Groupe 4 (citation du titre, de l'article, de la date et de la phrase source). Une question sur un article précis (« Que dit l'article 147… ») retrouve l'article demandé ; un numéro absent (ex. article 999) déclenche le refus.
   - **Repli** : sans `API_KEY`, ou si le serveur ne répond pas, l'interface affiche les extraits les plus pertinents (mode extractif / secours) avec l'erreur exacte, et non une réponse inventée.
   - **CLI et MCP** : `python rag.py index|ask|check` reste utilisable, et `mcp_server.py` s'appuie sur `rag.rechercher` pour l'outil `search_documents`.
-- **`assistant_juridique_groupe1.ipynb`** : onglet **📓 Notebook Groupe 1** — sections par responsable (Daouda KA corpus, Ababacar Sedikh GUEYE recherche, Ahmadoul Khadim GUEYE modèle/prompt, Kémo BADJI interface, Abdou Aziz SAMB tests), code consultable dans des expanders et bouton de téléchargement.
+- **`assistant_juridique_groupe4.ipynb`** : onglet **📓 Notebook Groupe 4** — sections par responsable (Daouda KA corpus, Ababacar Sedikh GUEYE recherche, Ahmadoul Khadim GUEYE modèle/prompt, Kémo BADJI interface, Abdou Aziz SAMB tests), code consultable dans des expanders et bouton de téléchargement.
 - **`SunuDroit_presentation.pptx`** : onglet **🎤 Présentation SunuDroit** — les 10 diapositives sont lues directement dans le `.pptx` (titre + contenu) et téléchargeables.
 - **Dépendances optionnelles** : PyMuPDF (`fitz`) → repli `pypdfium2` ; `torch` + `transformers` (mContriever) → repli lexical hors ligne ; `.env` → chargé par `agent.py` sans dépendance ; `openai` → remplacé par le client stdlib `agent.py`.
 
@@ -85,7 +85,7 @@ Puis ouvrir http://localhost:8501 :
 
 1. La barre latérale a été retirée : la configuration vient de `.env` et l'index existant est chargé automatiquement (`892 articles · 1 PDF` et `Meta Llama configuré (.env)` sont affichés dans l'en-tête). Si l'index est absent, l'interface l'indique et demande `python rag.py index`.
 2. **Poser une question** : la réponse s'affiche avec le modèle utilisé (« Généré par … », « Mode extractif », « Hors corpus — refus »), les sources (titre, article, date, fichier, score) et les extraits utilisés.
-3. Onglets **📓 Notebook Groupe 1** et **🎤 Présentation SunuDroit** : consulter et télécharger les livrables du Groupe 1.
+3. Onglets **📓 Notebook Groupe 4** et **🎤 Présentation SunuDroit** : consulter et télécharger les livrables du Groupe 4.
 
 ## Modèle Meta (Llama via vLLM / RunPod)
 

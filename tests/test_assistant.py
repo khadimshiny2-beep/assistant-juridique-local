@@ -280,7 +280,7 @@ class LLMTest(_MockLLMServer):
 
 
 class StreamlitAppTest(_MockLLMServer):
-    def test_interface_sans_sidebar_repond_et_montre_les_documents_groupe1(self):
+    def test_interface_sans_sidebar_repond_et_montre_les_documents_groupe4(self):
         from streamlit.testing.v1 import AppTest
 
         env = {**ENV_NEUTRE, "API_KEY": "test-key", "BASE_URL": self.base_url}
@@ -288,7 +288,7 @@ class StreamlitAppTest(_MockLLMServer):
             tmp_path = Path(tmp)
             _preparer_dossier(tmp_path)
             shutil.copytree(ROOT / "assets", tmp_path / "assets")
-            shutil.copy(ROOT / "assistant_juridique_groupe1.ipynb", tmp_path)
+            shutil.copy(ROOT / "assistant_juridique_groupe4.ipynb", tmp_path)
             shutil.copy(ROOT / "SunuDroit_presentation.pptx", tmp_path)
             shutil.copy(ROOT / "app.py", tmp_path / "app.py")
             rag.configurer_racine(tmp_path)

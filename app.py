@@ -1,10 +1,10 @@
-"""Interface Streamlit - Cas d'usage #1 : Assistant juridique local (Sunu Droit, Groupe 1).
+"""Interface Streamlit - Cas d'usage #1 : Assistant juridique local (Sunu Droit, Groupe 4).
 
-Branche le pipeline du Groupe 1 (rag.py : découpage par article, embeddings,
+Branche le pipeline du Groupe 4 (rag.py : découpage par article, embeddings,
 index FAISS persistant, refus hors corpus, génération via API compatible
 OpenAI) sur une interface sombre aux couleurs du Sénégal (vert, jaune, rouge).
 La configuration du modèle Meta est lue dans le fichier .env du projet.
-Le notebook assistant_juridique_groupe1.ipynb et la présentation
+Le notebook assistant_juridique_groupe4.ipynb et la présentation
 SunuDroit_presentation.pptx sont consultables et téléchargeables depuis l'interface.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ APP_TITLE = "Assistant juridique local"
 APP_ICON = "⚖️"
 ROOT_DIR = Path(__file__).resolve().parent
 ASSETS_DIR = ROOT_DIR / "assets"
-NOTEBOOK_PATH = ROOT_DIR / "assistant_juridique_groupe1.ipynb"
+NOTEBOOK_PATH = ROOT_DIR / "assistant_juridique_groupe4.ipynb"
 PRESENTATION_PATH = ROOT_DIR / "SunuDroit_presentation.pptx"
 SLIDE_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 
@@ -150,7 +150,7 @@ def _render_assistant(infos) -> None:
     st.caption(f"ℹ️ {rag.AVERTISSEMENT}")
 
 
-# -- notebook Groupe 1 ---------------------------------------------------------
+# -- notebook Groupe 4 ---------------------------------------------------------
 def _lire_notebook():
     try:
         nb = json.loads(NOTEBOOK_PATH.read_text(encoding="utf-8"))
@@ -177,7 +177,7 @@ def _render_notebook() -> None:
     nb_cells = sum(1 + len(s["codes"]) for s in sections)
     st.markdown(
         '<div class="doc-head"><div>'
-        "<h2>📓 Notebook Groupe 1 — pipeline complet</h2>"
+        "<h2>📓 Notebook Groupe 4 — pipeline complet</h2>"
         "<p>Version de bout en bout exécutable sur Colab (GPU T4) : corpus, recherche "
         "mContriever + FAISS, modèle et prompt, interface Gradio, tests. "
         "Chaque module indique son responsable.</p>"
@@ -188,7 +188,7 @@ def _render_notebook() -> None:
         unsafe_allow_html=True,
     )
     if not NOTEBOOK_PATH.exists():
-        st.info("Notebook `assistant_juridique_groupe1.ipynb` introuvable dans le dépôt.")
+        st.info("Notebook `assistant_juridique_groupe4.ipynb` introuvable dans le dépôt.")
         return
     st.download_button(
         "⬇️ Télécharger le notebook",
@@ -304,13 +304,13 @@ def main() -> None:
             <div class="hero-eyebrow">Cas d'usage #1 · Sunu Droit · IndabaX Sénégal 2026</div>
             <h1>Assistant juridique <span class="grad">local</span></h1>
             <p class="hero-sub">Posez vos questions sur les textes officiels sénégalais : réponses
-            sourcées (titre, article, date) grâce au pipeline <strong>Groupe 1</strong> branché
+            sourcées (titre, article, date) grâce au pipeline <strong>Groupe 4</strong> branché
             via <strong>rag.py</strong> (découpage par article, mContriever + FAISS) et au
             modèle <strong>Meta Llama</strong> configuré dans <strong>.env</strong>.</p>
             <div class="chips">
               <span class="chip">⚖️ Textes officiels</span>
               <span class="chip">🔎 rag.py · FAISS</span>
-              <span class="chip">📓 Notebook Groupe 1</span>
+              <span class="chip">📓 Notebook Groupe 4</span>
               <span class="chip">🎤 Présentation SunuDroit</span>
               {etat_index}
               {etat_llm}
@@ -323,7 +323,7 @@ def main() -> None:
     )
 
     tab_assistant, tab_notebook, tab_presentation = st.tabs(
-        ["💬 Assistant", "📓 Notebook Groupe 1", "🎤 Présentation SunuDroit"]
+        ["💬 Assistant", "📓 Notebook Groupe 4", "🎤 Présentation SunuDroit"]
     )
     with tab_assistant:
         _render_assistant(infos)
@@ -339,7 +339,7 @@ def main() -> None:
     st.markdown(
         f"""
         <div class="app-footer">
-          <div class="footer-left">{footer_icon_html}<span>Sunu Droit · Groupe 1 :
+          <div class="footer-left">{footer_icon_html}<span>Sunu Droit · Groupe 4 :
           <strong>rag.py</strong> (mContriever · FAISS) · Notebook & présentation intégrés ·
           <strong>Meta Llama (vLLM)</strong> · <strong>.env</strong></span></div>
           <span class="footer-arch">Utilisateur → Streamlit → rag.py → Meta Llama → Réponse sourcée</span>

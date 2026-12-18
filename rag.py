@@ -1,4 +1,4 @@
-"""Assistant juridique local (RAG) — Groupe 1, IndabaX Sénégal.
+"""Assistant juridique local (RAG) — Groupe 4, IndabaX Sénégal.
 
 Usage :
     python rag.py index              # lit textes/*.pdf, construit index/articles.faiss + index/articles.json
