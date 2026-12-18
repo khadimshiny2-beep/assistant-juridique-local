@@ -1,17 +1,20 @@
 """Auto-verifications du projet (stdlib unittest, sans dependance de test)."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from agent import generate_answer  # noqa: E402
+from agent import LLMConfig, generate_answer  # noqa: E402
 from ingest import DocumentChunk, extract_chunks  # noqa: E402
 from rag import Hit, RagIndex  # noqa: E402
 
@@ -41,6 +44,41 @@ def make_pdf(text: str) -> bytes:
         f"startxref\n{xref}\n%%EOF\n"
     ).encode()
     return bytes(out)
+
+
+class _MockLLMHandler(BaseHTTPRequestHandler):
+    """Faux serveur compatible OpenAI (vLLM) pour les tests."""
+
+    calls: list = []
+    model_id = "meta-llama/Llama-3.1-8B-Instruct"
+
+    def log_message(self, *args):  # pragma: no cover - silencieux
+        pass
+
+    def _json(self, obj, status=200):
+        data = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/v1/models":
+            self._json({"data": [{"id": self.model_id}]})
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(length) or b"{}")
+        type(self).calls.append(
+            {"path": self.path, "auth": self.headers.get("Authorization"), "body": body}
+        )
+        if self.path == "/v1/chat/completions":
+            self._json({"choices": [{"message": {"content": "Réponse rédigée par le modèle Meta."}}]})
+        else:
+            self.send_error(404)
 
 
 class IngestTest(unittest.TestCase):
@@ -73,17 +111,74 @@ class RagTest(unittest.TestCase):
 
 class AgentTest(unittest.TestCase):
     def test_extractive_answer_without_llm(self):
-        os.environ.pop("JURIDIQUE_LLM_MODEL", None)
+        for key in ("API_KEY", "OPENAI_API_KEY", "MODEL", "JURIDIQUE_LLM_MODEL"):
+            os.environ.pop(key, None)
         chunk = DocumentChunk("code_travail.pdf", 7, "Le conge de maternite est de quatorze semaines.")
         answer = generate_answer("conge maternite", [Hit(chunk, 0.9)])
         self.assertEqual(answer.sources[0].chunk.source, "code_travail.pdf")
         self.assertIn("quatorze semaines", answer.text)
         self.assertIn("extractive", answer.text.lower())
+        self.assertIsNone(answer.error)
         self.assertIn("aucun extrait", generate_answer("x", []).text.lower())
 
 
+class LLMTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockLLMHandler)
+        cls.base_url = f"http://127.0.0.1:{cls.server.server_address[1]}/v1"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_chat_completion_openai_compatible(self):
+        chunk = DocumentChunk("code_travail.pdf", 7, "Le conge de maternite est de quatorze semaines.")
+        answer = generate_answer(
+            "conge maternite",
+            [Hit(chunk, 0.9)],
+            llm=LLMConfig(base_url=self.base_url, api_key="test-key"),
+        )
+        self.assertEqual(answer.text, "Réponse rédigée par le modèle Meta.")
+        self.assertEqual(answer.model, _MockLLMHandler.model_id)
+        self.assertIsNone(answer.error)
+        self.assertEqual(answer.sources[0].chunk.source, "code_travail.pdf")
+        call = _MockLLMHandler.calls[-1]
+        self.assertEqual(call["path"], "/v1/chat/completions")
+        self.assertEqual(call["auth"], "Bearer test-key")
+        self.assertEqual(call["body"]["model"], _MockLLMHandler.model_id)
+        self.assertEqual([m["role"] for m in call["body"]["messages"]], ["system", "user"])
+
+    def test_llm_error_falls_back_to_extractive(self):
+        chunk = DocumentChunk("code_travail.pdf", 7, "Le conge de maternite est de quatorze semaines.")
+        answer = generate_answer(
+            "conge maternite",
+            [Hit(chunk, 0.9)],
+            llm=LLMConfig(base_url=self.base_url + "/mauvais", api_key="test-key", timeout=5),
+        )
+        self.assertIsNotNone(answer.error)
+        self.assertIn("HTTP 404", answer.error)
+        self.assertIn("extractive", answer.text.lower())
+        self.assertIn("quatorze semaines", answer.text)
+
+
 class StreamlitAppTest(unittest.TestCase):
-    def test_interface_index_and_answer(self):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockLLMHandler)
+        cls.base_url = f"http://127.0.0.1:{cls.server.server_address[1]}/v1"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_interface_index_and_answer_with_meta_llm(self):
         from streamlit.testing.v1 import AppTest
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -92,11 +187,12 @@ class StreamlitAppTest(unittest.TestCase):
             (tmp_path / "textes" / "code_travail.pdf").write_bytes(
                 make_pdf("Le conge de maternite est de quatorze semaines.")
             )
+            shutil.copytree(ROOT / "assets", tmp_path / "assets")
             shutil.copy(ROOT / "app.py", tmp_path / "app.py")
 
             at = AppTest.from_file(str(tmp_path / "app.py"), default_timeout=60).run()
             self.assertFalse(at.exception)
-            self.assertTrue(any("Assistant juridique local" in t.value for t in at.title))
+            self.assertTrue(any("Assistant juridique" in m.value for m in at.markdown))
             self.assertTrue(any("Aucun document indexé" in w.value for w in at.warning))
 
             index_btn = next(b for b in at.button if b.label == "Indexer le dossier textes/")
@@ -104,12 +200,18 @@ class StreamlitAppTest(unittest.TestCase):
             self.assertFalse(at.exception)
             self.assertTrue(any("Index prêt" in s.value for s in at.success))
 
-            at.text_area[0].set_value("congé de maternité").run()
+            api_key_input = next(t for t in at.text_input if t.label == "API_KEY")
+            api_key_input.set_value("test-key").run()
+            base_url_input = next(t for t in at.text_input if t.label == "BASE_URL")
+            base_url_input.set_value(self.base_url).run()
+
+            at.text_area[0].set_value("congé de maternité")
             answer_btn = next(b for b in at.button if b.label == "Répondre")
             self.assertFalse(answer_btn.disabled)
             answer_btn.click().run()
             self.assertFalse(at.exception)
-            self.assertTrue(any("quatorze semaines" in m.value for m in at.markdown))
+            self.assertTrue(any("Réponse rédigée par le modèle Meta." in m.value for m in at.markdown))
+            self.assertTrue(any("Généré par meta-llama/Llama-3.1-8B-Instruct" in m.value for m in at.markdown))
 
 
 if __name__ == "__main__":

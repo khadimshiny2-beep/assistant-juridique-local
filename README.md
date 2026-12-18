@@ -1,11 +1,12 @@
 # Assistant juridique local (cas d'usage #1)
 
-Agent conversationnel qui répond aux questions sur des textes officiels sénégalais et indique ses sources (fichier et page). Tout tourne en local : indexation vectorielle avec FAISS depuis une sélection de PDF fournie par l'utilisateur (import ou dossier `textes/`).
+Agent conversationnel qui répond aux questions sur des textes officiels sénégalais et indique ses sources (fichier et page). Interface Streamlit sombre aux couleurs de Meta, indexation vectorielle avec FAISS depuis une sélection de PDF fournie par l'utilisateur (import ou dossier `textes/`), et rédaction des réponses par un modèle **Meta Llama** servi par **vLLM** (API compatible OpenAI).
 
 ## Architecture
 
 ```
 Utilisateur → Interface Streamlit → Agent → (MCP + FAISS) → Réponse sourcée
+                                       └→ Meta Llama (vLLM, API OpenAI)
 ```
 
 | Brique | Rôle | Fichier |
@@ -14,11 +15,12 @@ Utilisateur → Interface Streamlit → Agent → (MCP + FAISS) → Réponse sou
 | Embeddings | Transformer le texte en vecteurs | `rag.py` |
 | FAISS | Trouver les passages proches | `rag.py` |
 | MCP | Exposer la recherche comme outil | `mcp_server.py` |
-| vLLM + Glimmer (optionnel) | Rédiger la réponse | `agent.py` |
+| Meta Llama + vLLM (via API OpenAI) | Rédiger la réponse | `agent.py` |
+| Streamlit + `assets/` | Interface et logos Meta | `app.py` |
 
-- `pypdfium2` n'est pas publié sur PyPI (`pip` ne le trouve pas) : l'encodage utilise `sentence-transformers` si le modèle `all-MiniLM-L6-v2` est déjà dans le cache local, sinon un encodage lexical déterministe (sac de mots haché) qui fonctionne hors ligne.
-- Sans LLM configuré, l'agent renvoie une **réponse extractive** (le meilleur extrait et sa source) sans télécharger de modèle.
-- `app.py` : interface Streamlit ; `agent.py` : rédaction ; `rag.py` : index FAISS ; `ingest.py` : extraction PDF ; `mcp_server.py` : serveur MCP stdio ; `recolter_textes.py` : récolte du corpus.
+- L'encodage utilise `sentence-transformers` si le modèle `all-MiniLM-L6-v2` est déjà dans le cache local, sinon un encodage lexical déterministe (sac de mots haché) qui fonctionne hors ligne.
+- Sans clé API (ou si le modèle Meta ne répond pas), l'agent renvoie une **réponse extractive de secours** : le meilleur extrait et sa source.
+- `app.py` : interface Streamlit ; `agent.py` : client API OpenAI + rédaction ; `rag.py` : index FAISS ; `ingest.py` : extraction PDF ; `mcp_server.py` : serveur MCP stdio ; `recolter_textes.py` : récolte du corpus ; `assets/` : logo Meta et feuille de style.
 
 ## Installation
 
@@ -38,7 +40,8 @@ streamlit run app.py
 Puis ouvrir http://localhost:8501 :
 
 1. Dans la barre latérale : importer des PDF, ou cliquer sur **Indexer le dossier textes/** si des PDF y sont déjà.
-2. Poser une question : la réponse s'affiche avec ses sources et les extraits utilisés.
+2. Section **Modèle Meta (Llama)** : coller l'`API_KEY` affichée sur la page RunPod (le `BASE_URL` est déjà prérempli) puis éventuellement **Tester la connexion**.
+3. Poser une question : la réponse s'affiche avec le modèle qui l'a rédigée, ses sources et les extraits utilisés.
 
 Pour remplir `textes/` avec la sélection fournie (18 textes de `index.csv`) :
 
@@ -46,14 +49,25 @@ Pour remplir `textes/` avec la sélection fournie (18 textes de `index.csv`) :
 python recolter_textes.py selection
 ```
 
-## Réponse générative (optionnel, GPU)
+## Modèle Meta (Llama via vLLM)
 
-Par défaut l'agent ne charge aucun LLM. Pour rédiger avec vLLM/Glimmer :
+L'agent appelle une API compatible OpenAI (`/v1/models`, `/v1/chat/completions`) :
 
-```bash
-pip install vllm
-JURIDIQUE_LLM_MODEL=/chemin/vers/le-modele-glimmer streamlit run app.py
 ```
+BASE_URL=https://3mworg2ulu8jq-8000.proxy.runpod.net/v1
+API_KEY=la_clé_affichée_à_l_écran
+```
+
+Trois façons de fournir la clé (ne jamais la committer) :
+
+1. **Interface** (recommandé) : la coller dans le champ `API_KEY` de la barre latérale (champ masqué, conservé seulement dans la session).
+2. **Variables d'environnement** :
+   ```bash
+   BASE_URL=https://3mworg2ulu8jq-8000.proxy.runpod.net/v1 API_KEY=ta_cle streamlit run app.py
+   ```
+3. **Secrets Streamlit** : copier `.streamlit/secrets.toml.example` vers `.streamlit/secrets.toml` (ignoré par git) et y coller la clé.
+
+Le champ `MODEL` est optionnel : laissé vide, le modèle est détecté automatiquement via `GET /models`. Sans clé, ou si le pod RunPod ne répond pas, l'interface bascule sur la réponse extractive et affiche l'erreur exacte.
 
 ## Serveur MCP (optionnel)
 
